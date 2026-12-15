@@ -34,6 +34,29 @@ KNOWN_GI_SCALE: dict[int, tuple[str, float, str]] = {
 KNOWN_ORDER = sorted(KNOWN_GI_SCALE.keys())
 
 
+@dataclass(frozen=True, slots=True)
+class Output:
+    """A supply the gun is set by, po:CHANNEL,COUNTS: its channel as the
+    PROGRAMMING switches number the supplies, 0 I+ ENERGY to 7 Y DEFL, its
+    counts per unit as the gi channel that meters it reads them, its range
+    on the standard IGPS, Table 4.5-1, and that gi channel."""
+
+    name: str
+    channel: int
+    divisor: float
+    unit: str
+    low: float
+    high: float
+    reads: int
+
+
+KNOWN_PO: dict[str, Output] = {
+    "FOCUS": Output("FOCUS", 4, 1.0, "V", 0.0, 1000.0, 4),
+    "X DEFL": Output("X DEFL", 6, 100.0, "V", -150.0, 150.0, 8),
+    "Y DEFL": Output("Y DEFL", 7, 100.0, "V", -150.0, 150.0, 9),
+}
+
+
 # ============================ Data Models ===============================
 @dataclass
 class IdInfo:
@@ -97,7 +120,7 @@ class DebugLog:
 
 # ================================ Serial I/O ================================
 class HostAscii:
-    """Minimal HostASCII client (CRLF, XON/XOFF). Read-only commands only, robust RX."""
+    """Minimal HostASCII client (CRLF, XON/XOFF), robust RX."""
 
     def __init__(
         self,
@@ -359,6 +382,48 @@ def gi_read(cli: HostAscii, idx: int) -> tuple[Optional[float], str]:
 def read_status(cli: HostAscii) -> StatusInfo:
     """Send 'gs' and return parsed StatusInfo."""
     return parse_status(cli.txrx("gs"))
+
+
+class GunRefused(RuntimeError):
+    """The gun did not take a setting: what it answered, or held after."""
+
+
+def go_read(cli: HostAscii, idx: int) -> tuple[float | None, str]:
+    """What output `idx` is set to, in counts, and the reply."""
+    txt = cli.txrx(f"go:{idx}")
+    if not txt.strip():
+        return (None, txt)
+    if re.search(r"(invalid|error|unknown|ego:c)", txt, re.I):
+        return (None, txt.strip())
+    return (_parse_reply_value(txt), txt.strip())
+
+
+def output_value(cli: HostAscii, output: Output) -> float:
+    """What the gun holds `output` at, go's, in its unit."""
+    held, text = go_read(cli, output.channel)
+    if held is None:
+        raise GunRefused(f"go:{output.channel} ({output.name}): the gun answered {text!r}")
+    return held / output.divisor
+
+
+def put_output(cli: HostAscii, output: Output, value: float) -> float:
+    """`output` set to `value`, po's, and what the gun holds it at after,
+    go's: GunRefused unless the gun echoes the command and then holds the
+    counts it was sent."""
+    if not output.low <= value <= output.high:
+        raise ValueError(f"{output.name} {value:g} {output.unit} is outside {output.low:g} to {output.high:g} {output.unit}")
+    counts = round(value * output.divisor)
+    sent = f"po:{output.channel},{counts}"
+    reply = cli.txrx(sent).strip()
+    if reply != sent:
+        raise GunRefused(
+            f"{sent} ({output.name} {value:g} {output.unit}): the gun answered {reply!r}, not the command's echo; "
+            f"epo:i is its interlock, epo:c a channel it has no output on"
+        )
+    held = output_value(cli, output)
+    if round(held * output.divisor) != counts:
+        raise GunRefused(f"{sent} ({output.name}) was echoed, and go:{output.channel} reads {held:g} {output.unit} after")
+    return held
 
 
 def build_indices(
@@ -724,6 +789,12 @@ def start_logger(port: str, **kwargs: Any) -> BackgroundLogger:
 __all__ = [
     "KNOWN_GI_SCALE",
     "KNOWN_ORDER",
+    "KNOWN_PO",
+    "Output",
+    "GunRefused",
+    "go_read",
+    "output_value",
+    "put_output",
     "IdInfo",
     "StatusInfo",
     "ChannelHint",
