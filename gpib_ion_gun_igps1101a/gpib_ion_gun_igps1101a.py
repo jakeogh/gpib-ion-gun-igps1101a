@@ -385,7 +385,7 @@ def read_status(cli: HostAscii) -> StatusInfo:
 
 
 class GunRefused(RuntimeError):
-    """The gun did not take a setting: what it answered, or held after."""
+    """The gun did not take a command: what it answered."""
 
 
 def go_read(cli: HostAscii, idx: int) -> tuple[float | None, str]:
@@ -408,8 +408,9 @@ def output_value(cli: HostAscii, output: Output) -> float:
 
 def put_output(cli: HostAscii, output: Output, value: float) -> float:
     """`output` set to `value`, po's, and what the gun holds it at after,
-    go's: GunRefused unless the gun echoes the command and then holds the
-    counts it was sent."""
+    go's, which is the gun's own step nearest it and not always the counts
+    sent: po:4,505 has held 504 V. GunRefused unless the gun echoes the
+    command."""
     if not output.low <= value <= output.high:
         raise ValueError(f"{output.name} {value:g} {output.unit} is outside {output.low:g} to {output.high:g} {output.unit}")
     counts = round(value * output.divisor)
@@ -420,10 +421,7 @@ def put_output(cli: HostAscii, output: Output, value: float) -> float:
             f"{sent} ({output.name} {value:g} {output.unit}): the gun answered {reply!r}, not the command's echo; "
             f"epo:i is its interlock, epo:c a channel it has no output on"
         )
-    held = output_value(cli, output)
-    if round(held * output.divisor) != counts:
-        raise GunRefused(f"{sent} ({output.name}) was echoed, and go:{output.channel} reads {held:g} {output.unit} after")
-    return held
+    return output_value(cli, output)
 
 
 def build_indices(
